@@ -8,8 +8,7 @@
 
 mod capture;
 
-use std::sync::mpsc;
-use std::time::Duration;
+use std::{sync::mpsc, time::Duration};
 
 /// A window to capture, with its position and size relative to the monitor.
 #[derive(Debug, Clone)]
@@ -33,7 +32,7 @@ pub struct CaptureRequest {
     /// discard frames from a previous session (e.g., after close + reopen).
     pub session: u64,
     /// Workspace ID.
-    pub ws_id: i64,
+    pub workspace: String,
     /// Monitor logical width.
     pub monitor_width: u32,
     /// Monitor logical height.
@@ -82,7 +81,7 @@ pub struct CaptureResult {
     /// Session identifier from the originating [`CaptureRequest`].
     pub session: u64,
     /// The workspace that was captured.
-    pub ws_id: i64,
+    pub workspace: String,
     /// Captured window thumbnails.
     pub thumbnails: Vec<WindowThumbnail>,
     /// Monitor logical width.

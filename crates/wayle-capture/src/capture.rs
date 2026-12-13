@@ -1,10 +1,14 @@
-use std::io::{Read, Seek, SeekFrom};
-use std::os::fd::AsFd;
-use std::sync::mpsc;
+use std::{
+    io::{Read, Seek, SeekFrom},
+    os::fd::AsFd,
+    sync::mpsc,
+};
 
 use tracing::{debug, warn};
-use wayland_client::protocol::{wl_buffer, wl_registry, wl_shm, wl_shm_pool};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+    protocol::{wl_buffer, wl_registry, wl_shm, wl_shm_pool},
+};
 use wayland_protocols_hyprland::toplevel_export::v1::client::{
     hyprland_toplevel_export_frame_v1::{self, HyprlandToplevelExportFrameV1},
     hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1,
@@ -149,16 +153,10 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for CaptureState {
                 // for the compositing pipeline.
                 let dominated = match state.frame_format {
                     None => true,
-                    Some(wl_shm::Format::Xrgb8888)
-                        if fmt == wl_shm::Format::Argb8888 =>
-                    {
-                        true
-                    }
+                    Some(wl_shm::Format::Xrgb8888) if fmt == wl_shm::Format::Argb8888 => true,
                     _ => false,
                 };
-                if dominated
-                    && (fmt == wl_shm::Format::Argb8888
-                        || fmt == wl_shm::Format::Xrgb8888)
+                if dominated && (fmt == wl_shm::Format::Argb8888 || fmt == wl_shm::Format::Xrgb8888)
                 {
                     state.frame_format = Some(fmt);
                     state.frame_width = width;
@@ -199,7 +197,6 @@ impl ShmBuffer {
         mfd.as_file().set_len(size as u64).ok()?;
         Some(Self { mfd, size })
     }
-
 }
 
 fn capture_single_window(
@@ -344,7 +341,7 @@ fn capture_workspace(
 
     Some(CaptureResult {
         session: request.session,
-        ws_id: request.ws_id,
+        workspace: request.workspace.clone(),
         thumbnails,
         monitor_width: request.monitor_width,
         monitor_height: request.monitor_height,
@@ -352,118 +349,117 @@ fn capture_workspace(
 }
 
 /// Spawn the capture background thread.
-pub(crate) fn spawn() -> (
-    mpsc::Sender<CaptureCommand>,
-    mpsc::Receiver<CaptureResult>,
-) {
+pub(crate) fn spawn() -> (mpsc::Sender<CaptureCommand>, mpsc::Receiver<CaptureResult>) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<CaptureCommand>();
     let (res_tx, res_rx) = mpsc::channel::<CaptureResult>();
 
     std::thread::Builder::new()
         .name("wayle-capture".into())
-        .spawn(#[allow(clippy::cognitive_complexity)] move || {
-            let conn = match Connection::connect_to_env() {
-                Ok(c) => c,
-                Err(e) => {
-                    warn!("capture thread: failed to connect to Wayland display: {e}");
+        .spawn(
+            #[allow(clippy::cognitive_complexity)]
+            move || {
+                let conn = match Connection::connect_to_env() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        warn!("capture thread: failed to connect to Wayland display: {e}");
+                        return;
+                    }
+                };
+
+                let display = conn.display();
+                let mut event_queue = conn.new_event_queue::<CaptureState>();
+                let qh = event_queue.handle();
+                let mut state = CaptureState::new();
+
+                display.get_registry(&qh, ());
+
+                if event_queue.roundtrip(&mut state).is_err() {
+                    warn!("capture thread: Wayland roundtrip failed");
                     return;
                 }
-            };
 
-            let display = conn.display();
-            let mut event_queue = conn.new_event_queue::<CaptureState>();
-            let qh = event_queue.handle();
-            let mut state = CaptureState::new();
-
-            display.get_registry(&qh, ());
-
-            if event_queue.roundtrip(&mut state).is_err() {
-                warn!("capture thread: Wayland roundtrip failed");
-                return;
-            }
-
-            if state.export_manager.is_none() {
-                warn!(
-                    "capture thread: hyprland_toplevel_export_manager_v1 not available — \
+                if state.export_manager.is_none() {
+                    warn!(
+                        "capture thread: hyprland_toplevel_export_manager_v1 not available — \
                      workspace previews will not show thumbnails"
-                );
-                return;
-            }
-            if state.shm.is_none() {
-                warn!("capture thread: wl_shm not available");
-                return;
-            }
-
-            // Reusable shared-memory buffer across captures.
-            let mut shm_buf: Option<ShmBuffer> = None;
-
-            loop {
-                // Block until the first command arrives.
-                let cmd = match cmd_rx.recv() {
-                    Ok(c) => c,
-                    Err(_) => return,
-                };
-
-                // Drain to latest command.
-                let mut latest = cmd;
-                while let Ok(newer) = cmd_rx.try_recv() {
-                    latest = newer;
+                    );
+                    return;
+                }
+                if state.shm.is_none() {
+                    warn!("capture thread: wl_shm not available");
+                    return;
                 }
 
-                let mut request = match latest {
-                    CaptureCommand::StartStreaming(req) => req,
-                    CaptureCommand::StopStreaming => continue,
-                };
+                // Reusable shared-memory buffer across captures.
+                let mut shm_buf: Option<ShmBuffer> = None;
 
-                // Streaming loop: capture, send result, wait for interval or
-                // new command. Captures are serial — if one frame takes longer
-                // than the interval, the next frame starts immediately (no
-                // overlap, no frame queue).
                 loop {
-                    if let Some(result) = capture_workspace(
-                        &mut state,
-                        &mut event_queue,
-                        &qh,
-                        &request,
-                        &mut shm_buf,
-                    )
-                        && res_tx.send(result).is_err()
-                    {
-                        return; // receiver dropped
+                    // Block until the first command arrives.
+                    let cmd = match cmd_rx.recv() {
+                        Ok(c) => c,
+                        Err(_) => return,
+                    };
+
+                    // Drain to latest command.
+                    let mut latest = cmd;
+                    while let Ok(newer) = cmd_rx.try_recv() {
+                        latest = newer;
                     }
 
-                    // Wait for either a new command or the stream interval.
-                    match cmd_rx.recv_timeout(STREAM_INTERVAL) {
-                        Ok(CaptureCommand::StartStreaming(new_req)) => {
-                            // New streaming request — drain to latest and switch.
-                            request = new_req;
-                            let mut stopped = false;
-                            while let Ok(newer) = cmd_rx.try_recv() {
-                                match newer {
-                                    CaptureCommand::StartStreaming(r) => request = r,
-                                    CaptureCommand::StopStreaming => {
-                                        stopped = true;
-                                        break;
+                    let mut request = match latest {
+                        CaptureCommand::StartStreaming(req) => req,
+                        CaptureCommand::StopStreaming => continue,
+                    };
+
+                    // Streaming loop: capture, send result, wait for interval or
+                    // new command. Captures are serial — if one frame takes longer
+                    // than the interval, the next frame starts immediately (no
+                    // overlap, no frame queue).
+                    loop {
+                        if let Some(result) = capture_workspace(
+                            &mut state,
+                            &mut event_queue,
+                            &qh,
+                            &request,
+                            &mut shm_buf,
+                        ) && res_tx.send(result).is_err()
+                        {
+                            return; // receiver dropped
+                        }
+
+                        // Wait for either a new command or the stream interval.
+                        match cmd_rx.recv_timeout(STREAM_INTERVAL) {
+                            Ok(CaptureCommand::StartStreaming(new_req)) => {
+                                // New streaming request — drain to latest and switch.
+                                request = new_req;
+                                let mut stopped = false;
+                                while let Ok(newer) = cmd_rx.try_recv() {
+                                    match newer {
+                                        CaptureCommand::StartStreaming(r) => request = r,
+                                        CaptureCommand::StopStreaming => {
+                                            stopped = true;
+                                            break;
+                                        }
                                     }
                                 }
+                                if stopped {
+                                    break; // Exit streaming loop → back to idle.
+                                }
                             }
-                            if stopped {
-                                break; // Exit streaming loop → back to idle.
+                            Ok(CaptureCommand::StopStreaming) => {
+                                break; // Return to idle (outer blocking recv).
                             }
-                        }
-                        Ok(CaptureCommand::StopStreaming) => {
-                            break; // Return to idle (outer blocking recv).
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            // Interval elapsed, capture next frame.
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            return; // sender dropped
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                // Interval elapsed, capture next frame.
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                return; // sender dropped
+                            }
                         }
                     }
                 }
-            }
-        })
+            },
+        )
         .map_err(|e| {
             warn!("capture thread: failed to spawn thread: {e}");
         })

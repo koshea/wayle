@@ -32,19 +32,19 @@ use relm4::{factory::FactoryVecDeque, prelude::*};
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use wayle_config::ConfigService;
-use wayle_hyprland::{Address, HyprlandService, WorkspaceId};
+use wayle_hyprland::{Address, HyprlandService, WorkspaceAddress, WorkspaceId};
 use wayle_widgets::{prelude::BarSettings, utils::force_window_resize};
 
 use self::{
     button::{WorkspaceButton, WorkspaceButtonOutput},
-    helpers::should_update_for_monitor,
+    filtering::ActiveWorkspace,
     preview::{WorkspacePreview, WorkspacePreviewInit, WorkspacePreviewOutput},
 };
-use crate::shell::bar::dropdowns::DropdownInstance;
 pub(crate) use self::{
     factory::Factory,
     messages::{WorkspacesCmd, WorkspacesInit, WorkspacesMsg},
 };
+use crate::shell::{bar::dropdowns::DropdownInstance, helpers::COMPONENT_CSS_PRIORITY};
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -52,7 +52,7 @@ pub(crate) struct HyprlandWorkspaces {
     hyprland: Option<Arc<HyprlandService>>,
     config: Arc<ConfigService>,
     settings: BarSettings,
-    active_workspace_id: WorkspaceId,
+    active_workspace: Option<ActiveWorkspace>,
     focused_monitor: Option<String>,
     workspace_monitor_rules: HashMap<WorkspaceId, String>,
     urgent_windows: HashSet<Address>,
@@ -62,9 +62,9 @@ pub(crate) struct HyprlandWorkspaces {
     buttons: FactoryVecDeque<WorkspaceButton>,
     preview: Option<Controller<WorkspacePreview>>,
     preview_dropdown: Option<Rc<DropdownInstance>>,
-    hovered_button_ws: Option<WorkspaceId>,
+    hovered_button_ws: Option<WorkspaceAddress>,
     pointer_in_popover: bool,
-    current_preview_ws: Option<WorkspaceId>,
+    current_preview_ws: Option<WorkspaceAddress>,
     preview_close_timer: Option<glib::SourceId>,
     preview_dwell_timer: Option<glib::SourceId>,
 }
@@ -99,7 +99,7 @@ impl Component for HyprlandWorkspaces {
         let monitor_specific = workspaces_config.monitor_specific.get();
         let theme_provider = config.styling.theme_provider.clone();
 
-        let active_id =
+        let active_workspace =
             Self::initial_active_workspace(&init.hyprland, &init.settings, monitor_specific);
         let focused_monitor = Self::initial_focused_monitor(&init.hyprland);
         let bar_scale = config.bar.scale.clone();
@@ -119,21 +119,17 @@ impl Component for HyprlandWorkspaces {
         gtk::style_context_add_provider_for_display(
             &root.display(),
             &css_provider,
-            gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+            COMPONENT_CSS_PRIORITY,
         );
 
         let buttons = FactoryVecDeque::builder().launch(root.clone()).forward(
             sender.input_sender(),
             |output| match output {
-                WorkspaceButtonOutput::Clicked(id) => WorkspacesMsg::WorkspaceClicked(id),
+                WorkspaceButtonOutput::Clicked(address) => WorkspacesMsg::WorkspaceClicked(address),
                 WorkspaceButtonOutput::ScrollUp => WorkspacesMsg::ScrollUp,
                 WorkspaceButtonOutput::ScrollDown => WorkspacesMsg::ScrollDown,
-                WorkspaceButtonOutput::PreviewHoverEnter(id) => {
-                    WorkspacesMsg::ButtonHoverEnter(id)
-                }
-                WorkspaceButtonOutput::PreviewHoverLeave(id) => {
-                    WorkspacesMsg::ButtonHoverLeave(id)
-                }
+                WorkspaceButtonOutput::PreviewHoverEnter(id) => WorkspacesMsg::ButtonHoverEnter(id),
+                WorkspaceButtonOutput::PreviewHoverLeave(id) => WorkspacesMsg::ButtonHoverLeave(id),
                 WorkspaceButtonOutput::PreviewRequest(id) => {
                     WorkspacesMsg::WorkspacePreviewRequest(id)
                 }
@@ -145,12 +141,8 @@ impl Component for HyprlandWorkspaces {
             let preview_ctrl = WorkspacePreview::builder()
                 .launch(WorkspacePreviewInit {})
                 .forward(sender.input_sender(), |output| match output {
-                    WorkspacePreviewOutput::FocusWindow(addr) => {
-                        WorkspacesMsg::FocusWindow(addr)
-                    }
-                    WorkspacePreviewOutput::Dismiss => {
-                        WorkspacesMsg::WorkspacePreviewDismiss
-                    }
+                    WorkspacePreviewOutput::FocusWindow(addr) => WorkspacesMsg::FocusWindow(addr),
+                    WorkspacePreviewOutput::Dismiss => WorkspacesMsg::WorkspacePreviewDismiss,
                 });
 
             // Wrap the preview in a DropdownInstance — same infrastructure
@@ -194,7 +186,7 @@ impl Component for HyprlandWorkspaces {
             hyprland: init.hyprland,
             config: init.config,
             settings: init.settings,
-            active_workspace_id: active_id,
+            active_workspace,
             focused_monitor,
             workspace_monitor_rules: HashMap::new(),
             urgent_windows: HashSet::new(),
@@ -220,8 +212,8 @@ impl Component for HyprlandWorkspaces {
 
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match msg {
-            WorkspacesMsg::WorkspaceClicked(id) => {
-                self.switch_to_workspace(id);
+            WorkspacesMsg::WorkspaceClicked(address) => {
+                self.focus_workspace(&address);
             }
             WorkspacesMsg::ScrollUp => {
                 self.navigate_workspace(-1);
@@ -232,13 +224,16 @@ impl Component for HyprlandWorkspaces {
 
             // --- Preview lifecycle ---
             WorkspacesMsg::ButtonHoverEnter(id) => {
-                self.hovered_button_ws = Some(id);
+                self.hovered_button_ws = Some(id.clone());
                 self.cancel_preview_close_timer();
                 self.cancel_preview_dwell_timer();
 
-                let is_visible = self.preview_dropdown.as_ref().is_some_and(|d| d.is_visible());
+                let is_visible = self
+                    .preview_dropdown
+                    .as_ref()
+                    .is_some_and(|d| d.is_visible());
 
-                if self.current_preview_ws == Some(id) && is_visible {
+                if self.current_preview_ws.as_ref() == Some(&id) && is_visible {
                     // Already showing this workspace — nothing to do.
                 } else if is_visible {
                     // Popover open for a different workspace — switch immediately.
@@ -249,13 +244,16 @@ impl Component for HyprlandWorkspaces {
                 }
             }
             WorkspacesMsg::ButtonHoverLeave(id) => {
-                if self.hovered_button_ws != Some(id) {
+                if self.hovered_button_ws.as_ref() != Some(&id) {
                     return;
                 }
                 self.hovered_button_ws = None;
                 self.cancel_preview_dwell_timer();
 
-                let is_visible = self.preview_dropdown.as_ref().is_some_and(|d| d.is_visible());
+                let is_visible = self
+                    .preview_dropdown
+                    .as_ref()
+                    .is_some_and(|d| d.is_visible());
                 if is_visible && !self.pointer_in_popover {
                     self.start_preview_close_timer(&sender);
                 }
@@ -272,7 +270,7 @@ impl Component for HyprlandWorkspaces {
             }
             WorkspacesMsg::PreviewDwellFired(id) => {
                 self.preview_dwell_timer = None;
-                if self.hovered_button_ws != Some(id) {
+                if self.hovered_button_ws.as_ref() != Some(&id) {
                     return;
                 }
                 self.show_preview_for_workspace(id);
@@ -348,43 +346,12 @@ impl Component for HyprlandWorkspaces {
             WorkspacesCmd::TitleChanged => {
                 self.update_app_icons_on_title_change();
             }
-            WorkspacesCmd::ActiveWorkspaceChanged(id) => {
-                let config = self.config.config();
-                let monitor_specific = config.modules.hyprland_workspaces.monitor_specific.get();
-                let has_min_workspace_count =
-                    config.modules.hyprland_workspaces.min_workspace_count.get() > 0;
-
-                if !self.should_apply_active_workspace_change(id, monitor_specific) {
-                    return;
-                }
-
-                self.clear_urgent_windows_for_workspace(id);
-                self.stop_blink_if_no_urgent();
-                self.active_workspace_id = id;
-                self.sync_after_active_workspace_change(has_min_workspace_count);
+            WorkspacesCmd::ActiveWorkspaceChanged(workspace) => {
+                self.apply_active_workspace_change(workspace);
             }
 
-            WorkspacesCmd::MonitorFocused {
-                monitor,
-                workspace_id,
-            } => {
-                self.focused_monitor = Some(monitor.clone());
-
-                let config = self.config.config();
-                let monitor_specific = config.modules.hyprland_workspaces.monitor_specific.get();
-                let has_min_workspace_count =
-                    config.modules.hyprland_workspaces.min_workspace_count.get() > 0;
-
-                if should_update_for_monitor(
-                    monitor_specific,
-                    self.settings.monitor_name.as_deref(),
-                    &monitor,
-                ) {
-                    self.clear_urgent_windows_for_workspace(workspace_id);
-                    self.stop_blink_if_no_urgent();
-                    self.active_workspace_id = workspace_id;
-                    self.sync_after_active_workspace_change(has_min_workspace_count);
-                }
+            WorkspacesCmd::MonitorFocused { monitor, workspace } => {
+                self.apply_monitor_focus(monitor, workspace);
             }
             WorkspacesCmd::HyprlandConfigReloaded => {
                 debug!("Hyprland config reloaded, refreshing workspace rules");

@@ -3,12 +3,12 @@ use wayle_derive::wayle_config;
 
 use crate::{
     ClickAction, ConfigProperty,
-    docs::{ModuleInfo, ModuleInfoProvider},
-    schemas::styling::{ColorValue, CssToken},
+    docs::{ConfigGroup, GroupDefaults, ModuleInfo, ModuleInfoProvider},
+    schemas::styling::{ColorValue, CssToken, ThresholdEntry},
 };
 
-/// Microphone module configuration.
-#[wayle_config(bar_button)]
+/// Microphone input level and mute toggle.
+#[wayle_config(bar_button, i18n_prefix = "settings-modules-microphone")]
 pub struct MicrophoneConfig {
     /// Icon shown when microphone is active (unmuted).
     #[serde(rename = "icon-active")]
@@ -89,16 +89,43 @@ pub struct MicrophoneConfig {
     #[serde(rename = "scroll-down")]
     #[default(ClickAction::None)]
     pub scroll_down: ConfigProperty<ClickAction>,
+
+    /// Dynamic color thresholds based on microphone volume percentage.
+    ///
+    /// Entries are checked in order; the last matching entry wins for each
+    /// color slot. Use `above` for high-value warnings (e.g., high input gain).
+    ///
+    /// ## Example
+    ///
+    /// ```toml
+    /// [[modules.microphone.thresholds]]
+    /// above = 70
+    /// icon-color = "status-warning"
+    /// label-color = "status-warning"
+    ///
+    /// [[modules.microphone.thresholds]]
+    /// above = 90
+    /// icon-color = "status-error"
+    /// label-color = "status-error"
+    /// ```
+    #[serde(rename = "thresholds")]
+    #[default(Vec::new())]
+    pub thresholds: ConfigProperty<Vec<ThresholdEntry>>,
 }
 
 impl ModuleInfoProvider for MicrophoneConfig {
     fn module_info() -> ModuleInfo {
         ModuleInfo {
             name: String::from("microphone"),
-            icon: String::from(""),
-            description: String::from("Microphone input control and mute toggle"),
-            behavior_configs: vec![(String::from("microphone"), || schema_for!(MicrophoneConfig))],
-            styling_configs: vec![],
+            schema: || schema_for!(MicrophoneConfig),
+            layout_id: Some(String::from("microphone")),
+            array_entry: false,
         }
     }
+
+    fn groups() -> Vec<ConfigGroup> {
+        GroupDefaults::bar_button()
+    }
 }
+
+crate::register_module!(MicrophoneConfig);

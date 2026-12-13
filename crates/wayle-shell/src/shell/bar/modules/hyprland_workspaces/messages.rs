@@ -1,8 +1,10 @@
 use std::{collections::HashMap, sync::Arc};
 
 use wayle_config::ConfigService;
-use wayle_hyprland::{Address, HyprlandService, WorkspaceId};
+use wayle_hyprland::{Address, HyprlandService, WorkspaceAddress, WorkspaceId};
 use wayle_widgets::prelude::BarSettings;
+
+use super::filtering::ActiveWorkspace;
 
 pub(crate) struct WorkspacesInit {
     pub settings: BarSettings,
@@ -12,24 +14,24 @@ pub(crate) struct WorkspacesInit {
 
 #[derive(Debug)]
 pub(crate) enum WorkspacesMsg {
-    WorkspaceClicked(WorkspaceId),
+    WorkspaceClicked(WorkspaceAddress),
     ScrollUp,
     ScrollDown,
     // --- Preview lifecycle ---
     /// Pointer entered a workspace button.
-    ButtonHoverEnter(WorkspaceId),
+    ButtonHoverEnter(WorkspaceAddress),
     /// Pointer left a workspace button.
-    ButtonHoverLeave(WorkspaceId),
+    ButtonHoverLeave(WorkspaceAddress),
     /// Pointer entered the preview popover content.
     PopoverEnter,
     /// Pointer left the preview popover content.
     PopoverLeave,
     /// Dwell timer fired — open preview for this workspace.
-    PreviewDwellFired(WorkspaceId),
+    PreviewDwellFired(WorkspaceAddress),
     /// Close timer fired — close the popover if pointer is gone.
     PreviewCloseTimerFired,
     /// Immediate show (right-click path, no dwell).
-    WorkspacePreviewRequest(WorkspaceId),
+    WorkspacePreviewRequest(WorkspaceAddress),
     /// Popover's `connect_closed` signal — cleanup.
     WorkspacePreviewClosed,
     /// Preview component requested close (e.g., window clicked).
@@ -41,10 +43,10 @@ pub(crate) enum WorkspacesMsg {
 pub(crate) enum WorkspacesCmd {
     WorkspacesChanged,
     ClientsChanged,
-    ActiveWorkspaceChanged(WorkspaceId),
+    ActiveWorkspaceChanged(ActiveWorkspace),
     MonitorFocused {
         monitor: String,
-        workspace_id: WorkspaceId,
+        workspace: Option<ActiveWorkspace>,
     },
     TitleChanged,
     ConfigChanged,

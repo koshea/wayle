@@ -3,12 +3,18 @@ use wayle_derive::wayle_config;
 
 use crate::{
     ClickAction, ConfigProperty,
-    docs::{ModuleInfo, ModuleInfoProvider},
-    schemas::styling::{ColorValue, CssToken},
+    docs::{ConfigGroup, GroupDefaults, ModuleInfo, ModuleInfoProvider},
+    schemas::styling::{ColorValue, CssToken, ThresholdEntry},
 };
 
-/// Battery module configuration.
-#[wayle_config(bar_button)]
+/// Battery level, charging state, and a dropdown with power-profile controls.
+///
+/// ::: warning
+///
+/// This module uses `upower` (D-Bus) for battery information. Ensure `upower` daemon is running and exposes a battery device (verify with `upower --battery` or `upower --dump`).
+///
+/// :::
+#[wayle_config(bar_button, i18n_prefix = "settings-modules-battery")]
 pub struct BatteryConfig {
     /// Icons for battery levels from empty to full.
     ///
@@ -72,6 +78,19 @@ pub struct BatteryConfig {
     #[default(ColorValue::Token(CssToken::Yellow))]
     pub label_color: ConfigProperty<ColorValue>,
 
+    /// Format string for the label.
+    ///
+    /// ## Placeholders
+    ///
+    /// - `{{ percent }}` - Battery level (0-100)
+    ///
+    /// ## Examples
+    ///
+    /// - `"{{ percent }}%"` - "45%"
+    #[serde(rename = "format")]
+    #[default(String::from("{{ percent }}%"))]
+    pub format: ConfigProperty<String>,
+
     /// Max label characters before truncation with ellipsis. Set to 0 to disable.
     #[serde(rename = "label-max-length")]
     #[default(0)]
@@ -106,16 +125,42 @@ pub struct BatteryConfig {
     #[serde(rename = "scroll-down")]
     #[default(ClickAction::None)]
     pub scroll_down: ConfigProperty<ClickAction>,
+
+    /// Dynamic color thresholds based on battery percentage.
+    ///
+    /// Entries are checked in order; the last matching entry wins for each
+    /// color slot. Use `below` for low-value warnings (e.g., low battery).
+    ///
+    /// ## Example
+    ///
+    /// ```toml
+    /// [[modules.battery.thresholds]]
+    /// below = 40
+    /// icon-color = "status-warning"
+    ///
+    /// [[modules.battery.thresholds]]
+    /// below = 20
+    /// icon-color = "status-error"
+    /// label-color = "status-error"
+    /// ```
+    #[serde(rename = "thresholds")]
+    #[default(Vec::new())]
+    pub thresholds: ConfigProperty<Vec<ThresholdEntry>>,
 }
 
 impl ModuleInfoProvider for BatteryConfig {
     fn module_info() -> ModuleInfo {
         ModuleInfo {
             name: String::from("battery"),
-            icon: String::from("󰁹"),
-            description: String::from("Battery status and charging indicator"),
-            behavior_configs: vec![(String::from("battery"), || schema_for!(BatteryConfig))],
-            styling_configs: vec![],
+            schema: || schema_for!(BatteryConfig),
+            layout_id: Some(String::from("battery")),
+            array_entry: false,
         }
     }
+
+    fn groups() -> Vec<ConfigGroup> {
+        GroupDefaults::bar_button()
+    }
 }
+
+crate::register_module!(BatteryConfig);

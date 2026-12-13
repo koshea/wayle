@@ -4,13 +4,13 @@ use std::{
     cell::RefCell,
     fmt,
     rc::Rc,
-    sync::{mpsc, Arc},
+    sync::{Arc, mpsc},
 };
 
 use gtk::prelude::*;
 use relm4::{gtk, prelude::*};
 use wayle_capture::{CaptureClient, CaptureCommand, CaptureRequest, CaptureResult};
-use wayle_hyprland::{HyprlandService, WorkspaceId};
+use wayle_hyprland::{HyprlandService, WorkspaceAddress};
 use wayle_widgets::prelude::BarSettings;
 
 use self::compositing::ClickRegion;
@@ -23,7 +23,7 @@ use self::compositing::ClickRegion;
 pub(crate) enum WorkspacePreviewMsg {
     /// Show preview for a workspace and start streaming captures.
     Show {
-        ws_id: WorkspaceId,
+        workspace: WorkspaceAddress,
         hyprland: Option<Arc<HyprlandService>>,
         settings: Box<BarSettings>,
         preview_width: u32,
@@ -41,7 +41,10 @@ pub(crate) enum WorkspacePreviewMsg {
 impl fmt::Debug for WorkspacePreviewMsg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Show { ws_id, .. } => f.debug_struct("Show").field("ws_id", ws_id).finish(),
+            Self::Show { workspace, .. } => f
+                .debug_struct("Show")
+                .field("workspace", workspace)
+                .finish(),
             Self::Hide => write!(f, "Hide"),
             Self::CaptureReady(_) => write!(f, "CaptureReady(..)"),
             Self::ThumbnailClicked(a) => write!(f, "ThumbnailClicked({a})"),
@@ -71,7 +74,7 @@ pub(crate) struct WorkspacePreviewInit {}
 
 pub(crate) struct WorkspacePreview {
     preview_width: f64,
-    hovered_ws: Option<WorkspaceId>,
+    hovered_ws: Option<WorkspaceAddress>,
     session: u64,
     click_regions: Rc<RefCell<Vec<ClickRegion>>>,
     popup_items: Vec<(String, gtk::Button)>,
@@ -195,20 +198,25 @@ impl Component for WorkspacePreview {
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match msg {
             WorkspacePreviewMsg::Show {
-                ws_id,
+                workspace,
                 hyprland,
                 settings,
                 preview_width,
             } => {
                 self.preview_width = f64::from(preview_width);
-                self.show_for_workspace(ws_id, hyprland.as_deref(), &settings, &sender);
+                self.show_for_workspace(workspace, hyprland.as_deref(), &settings, &sender);
             }
             WorkspacePreviewMsg::Hide => {
                 self.stop_streaming();
                 self.hovered_ws = None;
             }
             WorkspacePreviewMsg::CaptureReady(result) => {
-                if result.session == self.session && self.hovered_ws == Some(result.ws_id) {
+                if result.session == self.session
+                    && self
+                        .hovered_ws
+                        .as_ref()
+                        .is_some_and(|workspace| workspace.as_ref() == result.workspace)
+                {
                     compositing::apply_capture_result(
                         &self.preview_picture,
                         &result,
@@ -304,14 +312,15 @@ impl WorkspacePreview {
 
     fn show_for_workspace(
         &mut self,
-        ws_id: WorkspaceId,
+        workspace: WorkspaceAddress,
         hyprland: Option<&HyprlandService>,
         settings: &BarSettings,
         sender: &ComponentSender<Self>,
     ) {
         self.session = self.session.wrapping_add(1);
-        self.hovered_ws = Some(ws_id);
-        self.header_label.set_label(&format!("Workspace {ws_id}"));
+        self.hovered_ws = Some(workspace.clone());
+        self.header_label
+            .set_label(&format!("Workspace {workspace}"));
 
         // Clear previous labels.
         while let Some(child) = self.labels_box.first_child() {
@@ -337,7 +346,7 @@ impl WorkspacePreview {
             .filter(|c| {
                 let ws = c.workspace.get();
                 let sz = c.size.get();
-                ws.id == ws_id && c.mapped.get() && sz.width > 0 && sz.height > 0
+                ws.address == workspace && c.mapped.get() && sz.width > 0 && sz.height > 0
             })
             .collect();
 
@@ -410,15 +419,15 @@ impl WorkspacePreview {
                 })
                 .collect();
 
-            let _ = self.capture_tx.send(CaptureCommand::StartStreaming(
-                CaptureRequest {
+            let _ = self
+                .capture_tx
+                .send(CaptureCommand::StartStreaming(CaptureRequest {
                     session: self.session,
-                    ws_id,
+                    workspace: workspace.to_string(),
                     monitor_width: mon_w,
                     monitor_height: mon_h,
                     clients: capture_clients,
-                },
-            ));
+                }));
         }
     }
 

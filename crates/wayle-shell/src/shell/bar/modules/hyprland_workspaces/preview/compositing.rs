@@ -1,9 +1,8 @@
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use gdk4::{MemoryFormat, MemoryTexture};
-use relm4::gtk;
 use gtk::prelude::*;
+use relm4::gtk;
 use wayle_capture::CaptureResult;
 
 /// Hit region for click-to-focus on the composite thumbnail.
@@ -53,14 +52,8 @@ pub(super) fn apply_capture_result(
         // which handles any buffer-to-logical ratio correctly.
         let src_w = thumb.width.max(1);
         let src_h = thumb.height.max(1);
-        let (scaled, scaled_stride) = downscale_nearest(
-            &thumb.data,
-            src_w,
-            src_h,
-            thumb.stride,
-            dst_w,
-            dst_h,
-        );
+        let (scaled, scaled_stride) =
+            downscale_nearest(&thumb.data, src_w, src_h, thumb.stride, dst_w, dst_h);
 
         // Position in preview pixels, from logical monitor-relative coords.
         let ox = (thumb.x as f64 * scale) as i32;

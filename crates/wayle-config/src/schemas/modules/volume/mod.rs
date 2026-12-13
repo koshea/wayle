@@ -1,16 +1,14 @@
-use schemars::{JsonSchema, schema_for};
-use serde::{Deserialize, Serialize};
-use wayle_derive::wayle_config;
+use schemars::schema_for;
+use wayle_derive::{wayle_config, wayle_enum};
 
 use crate::{
     ClickAction, ConfigProperty,
-    docs::{ModuleInfo, ModuleInfoProvider},
-    schemas::styling::{ColorValue, CssToken},
+    docs::{ConfigGroup, GroupDefaults, ModuleInfo, ModuleInfoProvider},
+    schemas::styling::{ColorValue, CssToken, ThresholdEntry},
 };
 
 /// Icon source for app volume entries in the dropdown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[wayle_enum(default)]
 pub enum AppIconSource {
     /// Wayle's curated symbolic icons matched by app name.
     #[default]
@@ -19,8 +17,8 @@ pub enum AppIconSource {
     Native,
 }
 
-/// Volume module configuration.
-#[wayle_config(bar_button)]
+/// Output volume control with a dropdown for device and app volumes.
+#[wayle_config(bar_button, i18n_prefix = "settings-modules-volume")]
 pub struct VolumeConfig {
     /// Icons for volume levels from low to maximum.
     ///
@@ -74,6 +72,19 @@ pub struct VolumeConfig {
     #[default(ColorValue::Token(CssToken::Red))]
     pub label_color: ConfigProperty<ColorValue>,
 
+    /// Format string for the label.
+    ///
+    /// ## Placeholders
+    ///
+    /// - `{{ percent }}` - Volume (0-100)
+    ///
+    /// ## Examples
+    ///
+    /// - `"{{ percent }}%"` - "45%"
+    #[serde(rename = "format")]
+    #[default(String::from("{{ percent }}%"))]
+    pub format: ConfigProperty<String>,
+
     /// Max label characters before truncation with ellipsis. Set to 0 to disable.
     #[serde(rename = "label-max-length")]
     #[default(0)]
@@ -113,16 +124,43 @@ pub struct VolumeConfig {
     #[serde(rename = "dropdown-app-icons")]
     #[default(AppIconSource::Mapped)]
     pub dropdown_app_icons: ConfigProperty<AppIconSource>,
+
+    /// Dynamic color thresholds based on volume percentage.
+    ///
+    /// Entries are checked in order; the last matching entry wins for each
+    /// color slot. Use `above` for high-value warnings (e.g., boosted volume).
+    ///
+    /// ## Example
+    ///
+    /// ```toml
+    /// [[modules.volume.thresholds]]
+    /// above = 100
+    /// icon-color = "status-warning"
+    /// label-color = "status-warning"
+    ///
+    /// [[modules.volume.thresholds]]
+    /// above = 130
+    /// icon-color = "status-error"
+    /// label-color = "status-error"
+    /// ```
+    #[serde(rename = "thresholds")]
+    #[default(Vec::new())]
+    pub thresholds: ConfigProperty<Vec<ThresholdEntry>>,
 }
 
 impl ModuleInfoProvider for VolumeConfig {
     fn module_info() -> ModuleInfo {
         ModuleInfo {
             name: String::from("volume"),
-            icon: String::from("󰕾"),
-            description: String::from("Audio volume control and mute toggle"),
-            behavior_configs: vec![(String::from("volume"), || schema_for!(VolumeConfig))],
-            styling_configs: vec![],
+            schema: || schema_for!(VolumeConfig),
+            layout_id: Some(String::from("volume")),
+            array_entry: false,
         }
     }
+
+    fn groups() -> Vec<ConfigGroup> {
+        GroupDefaults::bar_button()
+    }
 }
+
+crate::register_module!(VolumeConfig);

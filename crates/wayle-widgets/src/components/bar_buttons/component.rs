@@ -7,7 +7,10 @@ use glib::prelude::CastNone;
 use gtk4::prelude::StyleContextExt;
 use gtk4::prelude::{BoxExt, ListModelExt, OrientableExt, WidgetExt};
 use relm4::{ComponentParts, ComponentSender, gtk, prelude::*};
-use wayle_config::schemas::{bar::IconPosition, styling::CssToken};
+use wayle_config::schemas::{
+    bar::IconPosition,
+    styling::{ColorValue, CssToken, ThresholdColors},
+};
 
 use super::{
     helpers::setup_event_controllers,
@@ -51,6 +54,8 @@ pub enum BarButtonInput {
     ThawSize,
     /// Config property changed.
     ConfigChanged,
+    /// Apply threshold-based color overrides.
+    SetThresholdColors(ThresholdColors),
 }
 
 /// Command outputs from async watchers.
@@ -74,6 +79,8 @@ pub struct BarButton {
     pub(super) behavior: BarButtonBehavior,
     pub(super) settings: BarSettings,
     pub(super) css_provider: gtk::CssProvider,
+    /// Threshold-based color overrides. Applied on top of config colors.
+    pub(super) threshold_overrides: ThresholdColors,
 }
 
 #[relm4::component(pub)]
@@ -183,6 +190,7 @@ impl Component for BarButton {
             behavior: init.behavior,
             settings: init.settings,
             css_provider,
+            threshold_overrides: ThresholdColors::default(),
         };
 
         #[allow(deprecated)]
@@ -228,6 +236,12 @@ impl Component for BarButton {
                 }
             }
             BarButtonInput::ConfigChanged => {}
+            BarButtonInput::SetThresholdColors(colors) => {
+                if colors != self.threshold_overrides {
+                    self.threshold_overrides = colors;
+                    self.reload_css();
+                }
+            }
         }
     }
 
@@ -354,22 +368,20 @@ impl BarButton {
     }
 
     pub(super) fn resolve_icon_color(&self, is_wayle_themed: bool) -> Cow<'static, str> {
-        let color = if is_wayle_themed {
-            self.colors.icon_color.get()
-        } else {
-            self.colors.icon_color.default().clone()
+        let color = match self.colors.icon_color.get() {
+            ColorValue::Custom(_) if !is_wayle_themed => self.colors.icon_color.default().clone(),
+            other => other,
         };
 
-        if color.is_auto() {
-            let token = match self.variant {
-                BarButtonVariant::Basic => self.colors.auto_icon_color,
-                BarButtonVariant::BlockPrefix | BarButtonVariant::IconSquare => {
-                    CssToken::FgOnAccent
-                }
-            };
-            Cow::Borrowed(token.css_var())
-        } else {
-            color.to_css()
+        if !color.is_auto() {
+            return color.to_css();
         }
+
+        let token = match self.variant {
+            BarButtonVariant::Basic => self.colors.auto_icon_color,
+            BarButtonVariant::BlockPrefix | BarButtonVariant::IconSquare => CssToken::FgOnAccent,
+        };
+
+        Cow::Borrowed(token.css_var())
     }
 }

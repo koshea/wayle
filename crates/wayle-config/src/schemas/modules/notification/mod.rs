@@ -8,12 +8,15 @@ use wayle_derive::wayle_config;
 
 use crate::{
     ClickAction, ConfigProperty,
-    docs::{ModuleInfo, ModuleInfoProvider},
-    schemas::styling::{ColorValue, CssToken, Spacing},
+    docs::{ConfigGroup, GroupDefaults, ModuleInfo, ModuleInfoProvider},
+    schemas::{
+        general::Layer,
+        styling::{ColorValue, CssToken, Spacing, ThresholdEntry},
+    },
 };
 
-/// Notification module configuration.
-#[wayle_config(bar_button)]
+/// Notification center: icon in the bar, dropdown with history, DND toggle.
+#[wayle_config(bar_button, i18n_prefix = "settings-modules-notifications")]
 pub struct NotificationConfig {
     /// Icon shown when no notifications and DND is off.
     #[serde(rename = "icon-name")]
@@ -168,6 +171,14 @@ pub struct NotificationConfig {
     #[default(PopupMonitor::default())]
     pub popup_monitor: ConfigProperty<PopupMonitor>,
 
+    /// Layer-shell layer popup notifications are placed on.
+    ///
+    /// When `general.tearing-mode` is enabled, `overlay` is demoted to `top`
+    /// to allow fullscreen tearing.
+    #[serde(rename = "popup-layer")]
+    #[default(Layer::Overlay)]
+    pub popup_layer: ConfigProperty<Layer>,
+
     /// What happens when the close button on a popup is clicked.
     #[serde(rename = "popup-close-behavior")]
     #[default(PopupCloseBehavior::default())]
@@ -182,18 +193,44 @@ pub struct NotificationConfig {
     #[serde(rename = "popup-urgency-bar")]
     #[default(UrgencyBarThreshold::default())]
     pub popup_urgency_bar: ConfigProperty<UrgencyBarThreshold>,
+
+    /// Dynamic color thresholds based on notification count.
+    ///
+    /// Entries are checked in order; the last matching entry wins for each
+    /// color slot. Use `above` for high-value warnings (e.g., many unread
+    /// notifications).
+    ///
+    /// ## Example
+    ///
+    /// ```toml
+    /// [[modules.notifications.thresholds]]
+    /// above = 5
+    /// icon-color = "status-warning"
+    /// label-color = "status-warning"
+    ///
+    /// [[modules.notifications.thresholds]]
+    /// above = 20
+    /// icon-color = "status-error"
+    /// label-color = "status-error"
+    /// ```
+    #[serde(rename = "thresholds")]
+    #[default(Vec::new())]
+    pub thresholds: ConfigProperty<Vec<ThresholdEntry>>,
 }
 
 impl ModuleInfoProvider for NotificationConfig {
     fn module_info() -> ModuleInfo {
         ModuleInfo {
-            name: String::from("notification"),
-            icon: String::from("󰂚"),
-            description: String::from("Notification management"),
-            behavior_configs: vec![(String::from("notification"), || {
-                schema_for!(NotificationConfig)
-            })],
-            styling_configs: vec![],
+            name: String::from("notifications"),
+            schema: || schema_for!(NotificationConfig),
+            layout_id: Some(String::from("notifications")),
+            array_entry: false,
         }
     }
+
+    fn groups() -> Vec<ConfigGroup> {
+        GroupDefaults::bar_button()
+    }
 }
+
+crate::register_module!(NotificationConfig);
