@@ -1,20 +1,23 @@
-use std::{collections::HashMap, ops::Deref};
+use std::{
+    collections::{BTreeMap, btree_map},
+    ops::Deref,
+};
 
 use schemars::{JsonSchema, schema_for};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use wayle_derive::wayle_config;
+use serde::{Deserialize, Deserializer, Serialize};
+use tracing::warn;
+use wayle_derive::{wayle_config, wayle_enum};
 
 use crate::{
     ConfigProperty,
-    docs::{ModuleInfo, ModuleInfoProvider},
+    docs::{ConfigGroup, GroupDefaults, ModuleInfo, ModuleInfoProvider},
     schemas::styling::{ColorValue, CssToken, ScaleFactor, Spacing},
 };
 
 /// What identifies a workspace in the UI.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[wayle_enum(default)]
 pub enum DisplayMode {
-    /// Show workspace number or name.
+    /// Show workspace number, or name for named and special workspaces.
     #[default]
     Label,
     /// Show icon from `workspace-map` (falls back to label if unmapped).
@@ -24,10 +27,21 @@ pub enum DisplayMode {
 }
 
 /// How workspace numbers are displayed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    wayle_derive::EnumVariants,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Numbering {
-    /// Show actual Hyprland workspace IDs (1, 2, 3, 4, 5, 6...).
+    /// Show actual Hyprland workspace numbers (1, 2, 3, 4, 5, 6...).
     #[default]
     Absolute,
     /// Show numbers relative to monitor's starting workspace.
@@ -38,7 +52,18 @@ pub enum Numbering {
 }
 
 /// Where the urgent pulse animation is applied.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    wayle_derive::EnumVariants,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum UrgentMode {
     /// Pulse the entire workspace.
@@ -51,8 +76,7 @@ pub enum UrgentMode {
 }
 
 /// Visual indicator style for the active workspace.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[wayle_enum(default)]
 pub enum ActiveIndicator {
     /// Entire button gets a colored background.
     #[default]
@@ -78,18 +102,42 @@ pub struct WorkspaceStyle {
     pub icon: Option<String>,
     /// Custom background color for this workspace when active.
     pub color: Option<ColorValue>,
+    /// Text shown instead of the workspace's name or index.
+    pub label: Option<String>,
 }
 
-/// Per-workspace icon and color mappings.
+/// Per-workspace icon and color overrides, keyed by workspace name or number.
 ///
-/// TOML table keys are always strings, so this type handles parsing
-/// string keys like "1" into i32 workspace IDs.
-#[derive(Debug, Clone, Default, PartialEq, JsonSchema)]
+/// Each workspace is looked up by its name first, then by its number.
+/// Special workspaces are named with their `special:` prefix, such as
+/// `"special:magic"`. Named and special workspaces have no number. Workspaces
+/// that match no key fall back to the defaults set by
+/// [`HyprlandWorkspacesConfig::display_mode`] and the active, occupied and
+/// empty colors.
+///
+/// ## Examples
+///
+/// ```toml
+/// [modules.hyprland-workspaces.workspace-map]
+/// # Whole entry on one line with an inline table
+/// 1 = { label = "Web", icon = "ld-globe-symbolic", color = "#4a90d9" }
+/// 2 = { icon = "ld-terminal-symbolic" }
+/// chat = { icon = "ld-message-circle-symbolic", color = "accent" }
+/// "special:magic" = { icon = "ld-layers-symbolic" }
+///
+/// # Or spread the entry across its own subtable
+/// [modules.hyprland-workspaces.workspace-map.3]
+/// label = "Code"
+/// icon = "ld-code-symbolic"
+/// color = "status-success"
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+#[serde(transparent)]
 #[schemars(transparent)]
-pub struct WorkspaceMap(HashMap<i32, WorkspaceStyle>);
+pub struct WorkspaceMap(BTreeMap<String, WorkspaceStyle>);
 
 impl Deref for WorkspaceMap {
-    type Target = HashMap<i32, WorkspaceStyle>;
+    type Target = BTreeMap<String, WorkspaceStyle>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -97,25 +145,11 @@ impl Deref for WorkspaceMap {
 }
 
 impl<'a> IntoIterator for &'a WorkspaceMap {
-    type Item = (&'a i32, &'a WorkspaceStyle);
-    type IntoIter = std::collections::hash_map::Iter<'a, i32, WorkspaceStyle>;
+    type Item = (&'a String, &'a WorkspaceStyle);
+    type IntoIter = btree_map::Iter<'a, String, WorkspaceStyle>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
-    }
-}
-
-impl Serialize for WorkspaceMap {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let string_map: HashMap<String, &WorkspaceStyle> = self
-            .0
-            .iter()
-            .map(|(key, val)| (key.to_string(), val))
-            .collect();
-        string_map.serialize(serializer)
     }
 }
 
@@ -124,24 +158,33 @@ impl<'de> Deserialize<'de> for WorkspaceMap {
     where
         D: Deserializer<'de>,
     {
-        let string_map: HashMap<String, WorkspaceStyle> = HashMap::deserialize(deserializer)?;
-        let mut result = HashMap::with_capacity(string_map.len());
-        for (key, value) in string_map {
-            let id: i32 = key.parse().map_err(serde::de::Error::custom)?;
-            result.insert(id, value);
+        let entries: BTreeMap<String, WorkspaceStyle> = BTreeMap::deserialize(deserializer)?;
+
+        for key in entries.keys().filter(|key| is_negative_number(key)) {
+            warn!(
+                key = %key,
+                "workspace-map key is a negative workspace ID and matches nothing; \
+                 key named and special workspaces by name, such as \"special:magic\""
+            );
         }
-        Ok(WorkspaceMap(result))
+
+        Ok(Self(entries))
     }
 }
 
-/// Hyprland workspaces module configuration.
-#[wayle_config]
+fn is_negative_number(key: &str) -> bool {
+    key.parse::<i64>().is_ok_and(|number| number < 0)
+}
+
+/// Hyprland workspace indicators with click-to-switch.
+#[wayle_config(i18n_prefix = "settings-modules-hyprland-workspaces")]
 pub struct HyprlandWorkspacesConfig {
     /// Minimum number of workspace buttons to display.
     ///
     /// When set to 0 (default), only active and occupied workspaces are shown.
-    /// When set to N, at least N buttons are always visible, with empty ones
-    /// using `empty-color` styling.
+    /// When set to N, numbered workspaces 1 to N are always visible, with empty
+    /// ones using `empty-color` styling. Named workspaces are shown only while
+    /// they exist; a Hyprland `persistent` workspace rule keeps one alive.
     #[serde(rename = "min-workspace-count")]
     #[default(0)]
     pub min_workspace_count: ConfigProperty<u8>,
@@ -155,8 +198,6 @@ pub struct HyprlandWorkspacesConfig {
     pub monitor_specific: ConfigProperty<bool>,
 
     /// Include special workspaces (scratchpads) in the display.
-    ///
-    /// Special workspaces have negative IDs in Hyprland.
     #[serde(rename = "show-special")]
     #[default(true)]
     pub show_special: ConfigProperty<bool>,
@@ -180,7 +221,8 @@ pub struct HyprlandWorkspacesConfig {
 
     /// What identifies each workspace button.
     ///
-    /// - `label`: Shows workspace number (or name if `label-use-name` is true)
+    /// - `label`: Shows workspace number (or name if `label-use-name` is true).
+    ///   Named and special workspaces always show their name.
     /// - `icon`: Shows icon from `workspace-map` (falls back to label if unmapped)
     /// - `none`: Shows nothing - only app icons visible
     #[serde(rename = "display-mode")]
@@ -188,6 +230,9 @@ pub struct HyprlandWorkspacesConfig {
     pub display_mode: ConfigProperty<DisplayMode>,
 
     /// Use workspace name instead of number when displaying labels.
+    ///
+    /// Affects numbered workspaces only; named and special workspaces always
+    /// show their name.
     ///
     /// Only applies when `display-mode = "label"` or as fallback for unmapped
     /// workspaces in `display-mode = "icon"`.
@@ -197,7 +242,7 @@ pub struct HyprlandWorkspacesConfig {
 
     /// How workspace numbers are displayed.
     ///
-    /// - `absolute`: Show actual Hyprland workspace IDs (1, 2, 3, 4, 5, 6...)
+    /// - `absolute`: Show actual Hyprland workspace numbers (1, 2, 3, 4, 5, 6...)
     /// - `relative`: Show numbers relative to monitor's starting workspace.
     ///   If a monitor has workspaces 4, 5, 6 assigned, they display as 1, 2, 3.
     ///   Useful when keybinds use per-monitor numbering.
@@ -275,9 +320,12 @@ pub struct HyprlandWorkspacesConfig {
 
     /// Workspaces to hide from the display.
     ///
-    /// Glob patterns matching workspace IDs. Examples:
+    /// Glob patterns matching a workspace's name or number. Special workspaces
+    /// include their `special:` prefix. Examples:
     /// - `"10"` - hide workspace 10
     /// - `"1?"` - hide workspaces 10-19
+    /// - `"chat"` - hide the workspace named chat
+    /// - `"special:*"` - hide all special workspaces
     #[serde(rename = "workspace-ignore")]
     #[default(Vec::new())]
     pub workspace_ignore: ConfigProperty<Vec<String>>,
@@ -326,7 +374,9 @@ pub struct HyprlandWorkspacesConfig {
 
     /// Per-workspace icon and color overrides.
     ///
-    /// Keys are workspace IDs (use negative for special workspaces).
+    /// Keys are workspace names or numbers. A workspace is matched by its name
+    /// first, then by its number. Special workspaces include their `special:`
+    /// prefix.
     ///
     /// ## Example
     ///
@@ -334,6 +384,8 @@ pub struct HyprlandWorkspacesConfig {
     /// [modules.hyprland-workspaces.workspace-map]
     /// 1 = { icon = "ld-globe-symbolic", color = "#4a90d9" }
     /// 2 = { icon = "ld-terminal-symbolic" }
+    /// chat = { icon = "ld-message-circle-symbolic" }
+    /// "special:magic" = { icon = "ld-layers-symbolic" }
     /// ```
     #[serde(rename = "workspace-map")]
     #[default(WorkspaceMap::default())]
@@ -356,20 +408,57 @@ pub struct HyprlandWorkspacesConfig {
     /// "title:*YouTube*" = "ld-youtube-symbolic"
     /// ```
     #[serde(rename = "app-icon-map")]
-    #[default(HashMap::new())]
-    pub app_icon_map: ConfigProperty<HashMap<String, String>>,
+    #[default(BTreeMap::new())]
+    pub app_icon_map: ConfigProperty<BTreeMap<String, String>>,
 }
 
 impl ModuleInfoProvider for HyprlandWorkspacesConfig {
     fn module_info() -> ModuleInfo {
         ModuleInfo {
             name: String::from("hyprland-workspaces"),
-            icon: String::from("󰖯"),
-            description: String::from("Hyprland workspace indicators"),
-            behavior_configs: vec![(String::from("hyprland-workspaces"), || {
-                schema_for!(HyprlandWorkspacesConfig)
-            })],
-            styling_configs: vec![],
+            schema: || schema_for!(HyprlandWorkspacesConfig),
+            layout_id: Some(String::from("hyprland-workspaces")),
+            array_entry: false,
         }
+    }
+
+    fn groups() -> Vec<ConfigGroup> {
+        GroupDefaults::standard()
+    }
+}
+
+crate::register_module!(HyprlandWorkspacesConfig);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_map_accepts_numbers_and_names() -> Result<(), toml::de::Error> {
+        let workspace_map: WorkspaceMap = toml::from_str(
+            r#"
+            1 = { icon = "one" }
+            chat = { icon = "chat" }
+            "special:magic" = { icon = "magic" }
+            "#,
+        )?;
+
+        let keys: Vec<&str> = workspace_map.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["1", "chat", "special:magic"]);
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_map_still_loads_negative_keys() -> Result<(), toml::de::Error> {
+        let workspace_map: WorkspaceMap = toml::from_str(r#"-99 = { icon = "scratch" }"#)?;
+        assert!(workspace_map.contains_key("-99"));
+        Ok(())
+    }
+
+    #[test]
+    fn detects_negative_number_keys() {
+        assert!(is_negative_number("-99"));
+        assert!(!is_negative_number("3"));
+        assert!(!is_negative_number("special:magic"));
     }
 }

@@ -6,7 +6,9 @@ use wayle_widgets::{prelude::BarButtonInput, utils::force_window_resize};
 use super::{
     CustomModule,
     dropdown::{CustomDropdownPicker, DropdownPickerInput, DropdownPickerOutput},
-    helpers, messages::CustomCmd, messages::CustomMsg, watchers,
+    helpers,
+    messages::{CustomCmd, CustomMsg},
+    watchers,
 };
 
 impl CustomModule {
@@ -92,7 +94,8 @@ impl CustomModule {
             LabelEllipsize::Middle => gtk::pango::EllipsizeMode::Middle,
             LabelEllipsize::Start => gtk::pango::EllipsizeMode::Start,
         };
-        self.bar_button.emit(BarButtonInput::SetEllipsize(ellipsize));
+        self.bar_button
+            .emit(BarButtonInput::SetEllipsize(ellipsize));
     }
 
     fn stop_execution_watchers(&mut self) {
@@ -142,11 +145,12 @@ impl CustomModule {
 
         // Lazy-create the popover and picker on first use.
         if self.dropdown_popover.is_none() {
-            let picker = CustomDropdownPicker::builder()
-                .launch(())
-                .forward(sender.input_sender(), |output| match output {
+            let picker = CustomDropdownPicker::builder().launch(()).forward(
+                sender.input_sender(),
+                |output| match output {
                     DropdownPickerOutput::Selected(item) => CustomMsg::DropdownItemSelected(item),
-                });
+                },
+            );
 
             // Wrap the picker in a .dropdown container so it gets standard
             // dropdown styling (background, border-radius, shadow, etc.).
@@ -171,7 +175,10 @@ impl CustomModule {
             self.dropdown_popover = Some(popover);
         }
 
-        let popover = self.dropdown_popover.as_ref().unwrap_or_else(|| unreachable!());
+        let popover = self
+            .dropdown_popover
+            .as_ref()
+            .unwrap_or_else(|| unreachable!());
 
         if popover.is_visible() {
             popover.popdown();
@@ -199,11 +206,7 @@ impl CustomModule {
         });
     }
 
-    pub(super) fn show_dropdown_with_items(
-        &mut self,
-        items: Vec<String>,
-        active_item: String,
-    ) {
+    pub(super) fn show_dropdown_with_items(&mut self, items: Vec<String>, active_item: String) {
         use wayle_config::schemas::modules::LabelEllipsize;
         let ellipsize = match self.definition.label_ellipsize {
             LabelEllipsize::End => gtk::pango::EllipsizeMode::End,
@@ -252,12 +255,7 @@ impl CustomModule {
         sender.oneshot_command(async move {
             // First: run the selection command and wait for it to finish.
             if let Some(cmd) = select_cmd {
-                let _ = watchers::run_command_with_env(
-                    &cmd,
-                    "WAYLE_SELECTED",
-                    &selected,
-                )
-                .await;
+                let _ = watchers::run_command_with_env(&cmd, "WAYLE_SELECTED", &selected).await;
             }
 
             // Then: run the main command to get the updated value.

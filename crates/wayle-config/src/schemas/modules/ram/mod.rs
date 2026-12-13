@@ -3,12 +3,12 @@ use wayle_derive::wayle_config;
 
 use crate::{
     ClickAction, ConfigProperty,
-    docs::{ModuleInfo, ModuleInfoProvider},
-    schemas::styling::{ColorValue, CssToken},
+    docs::{ConfigGroup, GroupDefaults, ModuleInfo, ModuleInfoProvider},
+    schemas::styling::{ColorValue, CssToken, ThresholdEntry},
 };
 
-/// RAM module configuration.
-#[wayle_config(bar_button)]
+/// Memory and swap usage.
+#[wayle_config(bar_button, i18n_prefix = "settings-modules-ram")]
 pub struct RamConfig {
     /// Polling interval in milliseconds.
     ///
@@ -115,16 +115,43 @@ pub struct RamConfig {
     #[serde(rename = "scroll-down")]
     #[default(ClickAction::None)]
     pub scroll_down: ConfigProperty<ClickAction>,
+
+    /// Dynamic color thresholds based on RAM usage percentage.
+    ///
+    /// Entries are checked in order; the last matching entry wins for each
+    /// color slot. Use `above` for high-value warnings (e.g., high memory usage).
+    ///
+    /// ## Example
+    ///
+    /// ```toml
+    /// [[modules.ram.thresholds]]
+    /// above = 80
+    /// icon-color = "status-warning"
+    /// label-color = "status-warning"
+    ///
+    /// [[modules.ram.thresholds]]
+    /// above = 95
+    /// icon-color = "status-error"
+    /// label-color = "status-error"
+    /// ```
+    #[serde(rename = "thresholds")]
+    #[default(Vec::new())]
+    pub thresholds: ConfigProperty<Vec<ThresholdEntry>>,
 }
 
 impl ModuleInfoProvider for RamConfig {
     fn module_info() -> ModuleInfo {
         ModuleInfo {
             name: String::from("ram"),
-            icon: String::from("󰍛"),
-            description: String::from("Memory and swap usage"),
-            behavior_configs: vec![(String::from("ram"), || schema_for!(RamConfig))],
-            styling_configs: vec![],
+            schema: || schema_for!(RamConfig),
+            layout_id: Some(String::from("ram")),
+            array_entry: false,
         }
     }
+
+    fn groups() -> Vec<ConfigGroup> {
+        GroupDefaults::bar_button()
+    }
 }
+
+crate::register_module!(RamConfig);

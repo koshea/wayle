@@ -25,8 +25,10 @@ use wayle_widgets::{
     utils::force_window_resize,
 };
 
-use self::dropdown::CustomDropdownPicker;
-use self::helpers::{ParsedOutput, format_label};
+use self::{
+    dropdown::CustomDropdownPicker,
+    helpers::{ParsedOutput, format_label},
+};
 pub(crate) use self::{
     factory::Factory,
     messages::{CustomCmd, CustomInit, CustomMsg},
@@ -195,7 +197,7 @@ impl Component for CustomModule {
 
         let is_scroll = matches!(msg, CustomMsg::ScrollUp | CustomMsg::ScrollDown);
 
-        let action_str = match msg {
+        let action = match msg {
             CustomMsg::LeftClick => &self.definition.left_click,
             CustomMsg::RightClick => &self.definition.right_click,
             CustomMsg::MiddleClick => &self.definition.middle_click,
@@ -204,20 +206,16 @@ impl Component for CustomModule {
             CustomMsg::DropdownItemSelected(_) => unreachable!(),
         };
 
-        let action = ClickAction::parse_str(action_str);
+        if matches!(action, ClickAction::InlineDropdown) {
+            self.toggle_inline_dropdown(&sender);
+            return;
+        }
 
-        match &action {
-            ClickAction::InlineDropdown => {
-                self.toggle_inline_dropdown(&sender);
-                return;
-            }
-            ClickAction::Dropdown(_) => {
-                dropdowns::dispatch_click(&action, &self.dropdowns, &self.bar_button);
-            }
-            ClickAction::Shell(_) if !action_str.is_empty() => {
-                watchers::spawn_action(action_str);
-            }
-            _ => {}
+        dropdowns::dispatch_click(action, &self.dropdowns, &self.bar_button);
+
+        // on_action only applies to shell commands (dropdowns handle their own state)
+        if !matches!(action, ClickAction::Shell(_)) {
+            return;
         }
 
         let Some(on_action) = &self.definition.on_action else {

@@ -10,7 +10,7 @@ use gtk::prelude::*;
 use relm4::prelude::*;
 use wayle_config::{ConfigProperty, ConfigService, schemas::styling::CssToken};
 use wayle_widgets::prelude::{
-    BarButton, BarButtonBehavior, BarButtonColors, BarButtonInit, BarButtonOutput,
+    BarButton, BarButtonBehavior, BarButtonColors, BarButtonInit, BarButtonInput, BarButtonOutput,
 };
 
 use self::helpers::{IconContext, format_label, select_icon};
@@ -50,7 +50,7 @@ impl Component for NotificationModule {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let config = init.config.config();
-        let notification_config = &config.modules.notification;
+        let notification_config = &config.modules.notifications;
 
         let initial_count = init.notification.notifications.get().len();
         let initial_dnd = init.notification.dnd.get();
@@ -111,7 +111,7 @@ impl Component for NotificationModule {
     }
 
     fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>, _root: &Self::Root) {
-        let config = &self.config.config().modules.notification;
+        let config = &self.config.config().modules.notifications;
 
         let action = match msg {
             NotificationMsg::LeftClick => config.left_click.get(),
@@ -130,7 +130,7 @@ impl Component for NotificationModule {
         _sender: ComponentSender<Self>,
         _root: &Self::Root,
     ) {
-        let notification_config = &self.config.config().modules.notification;
+        let notification_config = &self.config.config().modules.notifications;
 
         match msg {
             NotificationCmd::NotificationsChanged(count) => {
@@ -143,6 +143,10 @@ impl Component for NotificationModule {
             }
             NotificationCmd::IconConfigChanged => {
                 self.update_display(notification_config);
+            }
+            NotificationCmd::UpdateThresholdColors(colors) => {
+                self.bar_button
+                    .emit(BarButtonInput::SetThresholdColors(colors));
             }
         }
     }
